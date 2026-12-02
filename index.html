@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>机器翻译质量评估 · METEOR</title>
+<style>
+  :root {
+    --bg: #f4f6f7; --surface: #ffffff; --ink: #16222c; --muted: #5d6b76;
+    --line: #d6dde2; --accent: #0e7a6b; --accent-ink: #ffffff; --bad: #b3261e;
+    --bar: #bfe3dc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12181d; --surface: #1a2229; --ink: #e6ecef; --muted: #93a1ab;
+      --line: #2c3841; --accent: #3cc2ad; --accent-ink: #0a1a17; --bad: #ff8a80;
+      --bar: #1f4a43;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.6 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  }
+  main { max-width: 960px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 20px; margin-bottom: 20px; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; }
+  .col { flex: 1 1 320px; min-width: 0; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  .hint { color: var(--muted); font-weight: 400; font-size: .88rem; }
+  textarea, select, input[type=file] {
+    width: 100%; font: inherit; color: inherit; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px; padding: 10px;
+  }
+  textarea { min-height: 170px; resize: vertical; }
+  button {
+    font: inherit; border-radius: 6px; padding: 9px 18px; cursor: pointer;
+    border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
+  }
+  button.ghost { background: transparent; color: var(--accent); }
+  button:disabled { opacity: .55; cursor: wait; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 16px; }
+  .divider { color: var(--muted); margin: 0 4px; }
+  #error { color: var(--bad); margin-top: 12px; min-height: 1.4em; }
+  .stats { display: flex; gap: 32px; flex-wrap: wrap; margin-bottom: 16px; }
+  .stat b { display: block; font-size: 1.9rem; line-height: 1.2; }
+  .stat span { color: var(--muted); font-size: .9rem; }
+  .tablewrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+  td.score { white-space: nowrap; width: 150px; font-variant-numeric: tabular-nums; }
+  .meter { display: inline-block; vertical-align: middle; width: 70px; height: 8px; margin-left: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+  .meter i { display: block; height: 100%; background: var(--accent); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>机器翻译质量评估</h1>
+  <p class="sub">使用 METEOR 指标，对机器译文与参考译文逐句打分。</p>
+
+  <section class="panel">
+    <div class="row">
+      <div class="col">
+        <label for="lang">译文语言</label>
+        <select id="lang">
+          {% for code, desc in langs.items() %}
+          <option value="{{ code }}">{{ desc }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="row" style="margin-top:16px">
+      <div class="col">
+        <label for="hyps">机器译文 <span class="hint">每行一句</span></label>
+        <textarea id="hyps" placeholder="the cat sits on the mat"></textarea>
+      </div>
+      <div class="col">
+        <label for="refs">参考译文 <span class="hint">每行一句，与左侧逐行对应；多条参考用 ||| 分隔</span></label>
+        <textarea id="refs" placeholder="the cat is on the mat ||| a cat sits on the mat"></textarea>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="runText">开始评估</button>
+      <span class="divider">或</span>
+      <input type="file" id="file" accept=".csv" style="max-width:280px" aria-label="上传 CSV 文件">
+      <button id="runFile" class="ghost">上传 CSV 并评估</button>
+    </div>
+    <p class="hint" style="margin:10px 0 0">CSV 需为 UTF-8 编码，表头包含 <code>hypothesis</code> 和 <code>reference</code>（可有 <code>reference_2</code> 等多列）。</p>
+    <div id="error" role="alert"></div>
+  </section>
+
+  <section class="panel" id="result" hidden>
+    <div class="stats">
+      <div class="stat"><b id="avg">–</b><span>平均 METEOR</span></div>
+      <div class="stat"><b id="count">–</b><span>评估句数</span></div>
+      <div class="stat"><b id="min">–</b><span>最低分</span></div>
+      <div class="stat"><b id="max">–</b><span>最高分</span></div>
+    </div>
+    <div class="actions" style="margin:0 0 12px"><button id="download" class="ghost">下载结果 CSV</button></div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>#</th><th>得分</th><th>机器译文</th><th>参考译文</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let lastResult = null;
+
+function setBusy(busy) {
+  $("runText").disabled = busy;
+  $("runFile").disabled = busy;
+}
+
+function showError(msg) { $("error").textContent = msg || ""; }
+
+async function send(request) {
+  showError("");
+  setBusy(true);
+  try {
+    const resp = await request;
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || "评估失败，请稍后重试");
+    render(data);
+  } catch (e) {
+    showError(e.message);
+  } finally {
+    setBusy(false);
+  }
+}
+
+$("runText").addEventListener("click", () => {
+  const hyps = $("hyps").value.split(/\r?\n/);
+  const refs = $("refs").value.split(/\r?\n/).map(l => l.split("|||").map(s => s.trim()));
+  while (hyps.length && !hyps[hyps.length - 1].trim()) { hyps.pop(); refs.pop(); }
+  if (!hyps.length) return showError("请先输入机器译文");
+  send(fetch("/api/evaluate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lang: $("lang").value, hypotheses: hyps, references: refs }),
+  }));
+});
+
+$("runFile").addEventListener("click", () => {
+  const f = $("file").files[0];
+  if (!f) return showError("请先选择 CSV 文件");
+  const form = new FormData();
+  form.append("file", f);
+  form.append("lang", $("lang").value);
+  send(fetch("/api/evaluate_file", { method: "POST", body: form }));
+});
+
+function render(data) {
+  lastResult = data;
+  $("avg").textContent = data.average.toFixed(4);
+  $("count").textContent = data.count;
+  $("min").textContent = data.min.toFixed(4);
+  $("max").textContent = data.max.toFixed(4);
+  const tbody = $("rows");
+  tbody.replaceChildren();
+  for (const it of data.items) {
+    const tr = document.createElement("tr");
+    const cells = [it.index, null, it.hypothesis, it.references.join("\n")];
+    cells.forEach((val, i) => {
+      const td = document.createElement("td");
+      if (i === 1) {
+        td.className = "score";
+        td.append(it.score.toFixed(4));
+        const meter = document.createElement("span");
+        meter.className = "meter";
+        const bar = document.createElement("i");
+        bar.style.width = Math.round(it.score * 100) + "%";
+        meter.append(bar);
+        td.append(meter);
+      } else {
+        td.textContent = val;
+        td.style.whiteSpace = "pre-wrap";
+      }
+      tr.append(td);
+    });
+    tbody.append(tr);
+  }
+  $("result").hidden = false;
+  $("result").scrollIntoView({ behavior: "smooth" });
+}
+
+function csvCell(s) { return '"' + String(s).replace(/"/g, '""') + '"'; }
+
+$("download").addEventListener("click", () => {
+  if (!lastResult) return;
+  const lines = ["index,score,hypothesis,references"];
+  for (const it of lastResult.items) {
+    lines.push([it.index, it.score, csvCell(it.hypothesis), csvCell(it.references.join(" ||| "))].join(","));
+  }
+  const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "meteor_results.csv";
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+</script>
+</body>
+</html>
